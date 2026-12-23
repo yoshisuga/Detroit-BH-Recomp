@@ -1,0 +1,67 @@
+--- a/src/kosmickrisp/compiler/nir_to_msl.c
++++ b/src/kosmickrisp/compiler/nir_to_msl.c
+@@ -2351,7 +2351,52 @@
+    nir_def *mask = nir_ishl(b, nir_b2i32(b, intrin->src[0].ssa), invocation);
+    nir_def *reduce = nir_reduce(b, mask, .reduction_op = nir_op_ior);
+    nir_def_rewrite_uses(&intrin->def, reduce);
++
++   return true;
++}
+ 
++/* Metal's vertex functions have no SIMD-group inputs or functions: each vertex
++ * is a subgroup of its own there. */
++static bool
++lower_vertex_subgroups(nir_builder *b, nir_intrinsic_instr *intrin, void *_unused)
++{
++   nir_def *value = NULL;
++   b->cursor = nir_before_instr(&intrin->instr);
++   switch (intrin->intrinsic) {
++   case nir_intrinsic_read_first_invocation:
++   case nir_intrinsic_read_invocation:
++   case nir_intrinsic_shuffle:
++   case nir_intrinsic_reduce:
++   case nir_intrinsic_inclusive_scan:
++   case nir_intrinsic_vote_any:
++   case nir_intrinsic_vote_all:
++      value = intrin->src[0].ssa;
++      break;
++   case nir_intrinsic_vote_ieq:
++   case nir_intrinsic_vote_feq:
++   case nir_intrinsic_elect:
++      value = nir_imm_true(b);
++      break;
++   case nir_intrinsic_load_subgroup_invocation:
++   case nir_intrinsic_first_invocation:
++      value = nir_imm_int(b, 0);
++      break;
++   case nir_intrinsic_load_subgroup_size:
++      value = nir_imm_int(b, 1);
++      break;
++   case nir_intrinsic_ballot: {
++      nir_def *words[NIR_MAX_VEC_COMPONENTS];
++      unsigned bits = intrin->def.bit_size;
++      words[0] = nir_b2iN(b, intrin->src[0].ssa, bits);
++      for (unsigned i = 1; i < intrin->def.num_components; i++)
++         words[i] = nir_imm_intN_t(b, 0, bits);
++      value = nir_vec(b, words, intrin->def.num_components);
++      break;
++   }
++   default:
++      return false;
++   }
++   nir_def_replace(&intrin->def, value);
+    return true;
+ }
+ 
+@@ -2359,6 +2404,11 @@
+ msl_preprocess_nir_workarounds(struct nir_shader *nir,
+                                uint64_t disabled_workarounds)
+ {
++   if (nir->info.stage == MESA_SHADER_VERTEX ||
++       nir->info.stage == MESA_SHADER_TESS_EVAL)
++      NIR_PASS(_, nir, nir_shader_intrinsics_pass, lower_vertex_subgroups,
++               nir_metadata_control_flow, NULL);
++
+    /* KK_WORKAROUND_3 */
+    if (!(disabled_workarounds & BITFIELD64_BIT(3))) {
+       const nir_lower_subgroups_options subgroups_options = {

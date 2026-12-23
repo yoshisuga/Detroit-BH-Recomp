@@ -1,0 +1,13 @@
+# Guest instructions replaced by C: "address C code" per line, using C.<register> names.
+# Example: make an instruction load a different constant
+# 140001234 C.rbx = 0x140567890ull;
+# the entry point's first instruction (sub rsp, 28h): data imports are filled in before it (src/win32_extra.c)
+140d5f654 extern void detroit_bind_data_imports(void); detroit_bind_data_imports(); C.rsp -= 0x28;
+# When the game swaps the contents of two textures (0x1406794b0), it gives every render target that uses one its new
+# view: target + 0x90 + 8 * slot. For the depth slot (8) that is 0xD0, the mip numbers of the color slots; the depth
+# view is at 0xE0. The target kept the old view, which was freed with the other texture (a crash in the driver, in most
+# starts). The depth view is chosen as 0x140668840 does when the depth texture is set.
+14067be82 if ((uint32_t)C.rbx == 8) { uint64_t view = rd64(C.rsi + 0x2d0); wr64(C.rdi + 0xe0, view ? view : rd64(C.rsi + 0x2c8)); } else wr64(C.rdi + C.rbx * 8 + 0x90, C.rax);
+# The two checks of the renderer's "the saved pipeline cache is good" flag before the shader preparation (src/shaders.c)
+140134217 extern void detroit_accept_pipeline_cache(uint64_t); C.rax = rd64(0x142a17300); detroit_accept_pipeline_cache(C.rax);
+14085f972 extern void detroit_accept_pipeline_cache(uint64_t); C.rax = rd64(0x142a17300); detroit_accept_pipeline_cache(C.rax);

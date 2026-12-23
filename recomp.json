@@ -1,0 +1,29 @@
+{
+  "name": "DetroitBecomeHuman-Recomp",
+  "target": "win64",
+  "game_folder": "Detroit Become Human",
+  "game_file": "DetroitBecomeHuman.exe",
+  "env_prefix": "DETROITBECOMEHUMAN",
+  "modules": [
+    {
+      "name": "bink2w64",
+      "file": "bink2w64.dll"
+    },
+    {
+      "name": "libexpat",
+      "file": "libexpat.dll"
+    },
+    {
+      "name": "libpad",
+      "file": "libpad.dll"
+    },
+    {
+      "name": "libscepad",
+      "file": "libScePad.dll"
+    },
+    {
+      "name": "mfc140",
+      "file": "mfc140.dll"
+    }
+  ]
+}

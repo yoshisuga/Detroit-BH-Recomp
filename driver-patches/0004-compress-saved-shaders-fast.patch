@@ -1,0 +1,12 @@
+--- a/src/util/compress.c
++++ b/src/util/compress.c
+@@ -96,7 +96,8 @@
+    strm.avail_in = in_data_size;
+    strm.avail_out = out_buff_size;
+ 
+-   int ret = deflateInit(&strm, Z_BEST_COMPRESSION);
++   /* the best level holds up a game that makes 100,000 pipelines at its start */
++   int ret = deflateInit(&strm, Z_BEST_SPEED);
+    if (ret != Z_OK) {
+        (void) deflateEnd(&strm);
+        return 0;

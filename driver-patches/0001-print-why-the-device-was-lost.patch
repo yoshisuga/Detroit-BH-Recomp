@@ -1,0 +1,275 @@
+diff --git a/src/kosmickrisp/vulkan/kk_cmd_buffer.c b/src/kosmickrisp/vulkan/kk_cmd_buffer.c
+index 9ba8a71..175d2f8 100644
+--- a/src/kosmickrisp/vulkan/kk_cmd_buffer.c
++++ b/src/kosmickrisp/vulkan/kk_cmd_buffer.c
+@@ -172,6 +172,7 @@ kk_reset_cmd_buffer_internal(struct kk_cmd_buffer *cmd)
+ 
+    memset(&cmd->state, 0, sizeof(cmd->state));
+    cmd->uses_heap = false;
++   cmd->work_count = 0;
+ }
+ 
+ static void
+diff --git a/src/kosmickrisp/vulkan/kk_cmd_buffer.h b/src/kosmickrisp/vulkan/kk_cmd_buffer.h
+index 20e5854..71a450d 100644
+--- a/src/kosmickrisp/vulkan/kk_cmd_buffer.h
++++ b/src/kosmickrisp/vulkan/kk_cmd_buffer.h
+@@ -271,6 +271,14 @@ struct kk_cmd_buffer {
+    /* Owned large BOs */
+    struct util_dynarray large_bos;
+ 
++   /* The first draws and dispatches, printed when the device is lost */
++   struct {
++      struct kk_shader *shader;
++      uint32_t size[3];
++      uint32_t count;
++   } work[256];
++   uint32_t work_count;
++
+    /* Does the command buffer use the geometry heap? */
+    bool uses_heap;
+    /* Set at vkBeginCommandBuffer. One-time-submit buffers skip command
+@@ -431,4 +439,21 @@ void kk_cmd_write(struct kk_cmd_buffer *cmd, struct libkk_imm_write write);
+ 
+ void kk_cmd_buffer_set_label(struct kk_cmd_buffer *cb, const char *label);
+ 
++static inline void
++kk_cmd_note_work(struct kk_cmd_buffer *cmd, struct kk_shader *shader, uint32_t x, uint32_t y, uint32_t z)
++{
++   uint32_t n = cmd->work_count;
++   if (n && cmd->work[n - 1].shader == shader && cmd->work[n - 1].size[0] == x &&
++       cmd->work[n - 1].size[1] == y && cmd->work[n - 1].size[2] == z) {
++      cmd->work[n - 1].count++;
++   } else if (n < ARRAY_SIZE(cmd->work)) {
++      cmd->work[n].shader = shader;
++      cmd->work[n].size[0] = x;
++      cmd->work[n].size[1] = y;
++      cmd->work[n].size[2] = z;
++      cmd->work[n].count = 1;
++      cmd->work_count++;
++   }
++}
++
+ #endif
+diff --git a/src/kosmickrisp/vulkan/kk_cmd_dispatch.c b/src/kosmickrisp/vulkan/kk_cmd_dispatch.c
+index 4df22e7..25e1c0f 100644
+--- a/src/kosmickrisp/vulkan/kk_cmd_dispatch.c
++++ b/src/kosmickrisp/vulkan/kk_cmd_dispatch.c
+@@ -68,6 +68,7 @@ kk_CmdDispatchBase(VkCommandBuffer commandBuffer, uint32_t baseGroupX,
+       return;
+ 
+    VK_FROM_HANDLE(kk_cmd_buffer, cmd, commandBuffer);
++   kk_cmd_note_work(cmd, cmd->state.shaders[MESA_SHADER_COMPUTE], groupCountX, groupCountY, groupCountZ);
+ 
+    struct kk_descriptor_state *desc = &cmd->state.cs.descriptors;
+    desc->root_dirty |= desc->root.cs.base_group[0] != baseGroupX;
+@@ -117,6 +118,7 @@ kk_CmdDispatchIndirect2KHR(VkCommandBuffer commandBuffer,
+                            const VkDispatchIndirect2InfoKHR *pInfo)
+ {
+    VK_FROM_HANDLE(kk_cmd_buffer, cmd, commandBuffer);
++   kk_cmd_note_work(cmd, cmd->state.shaders[MESA_SHADER_COMPUTE], 0u, 0u, 0u);
+ 
+    struct kk_descriptor_state *desc = &cmd->state.cs.descriptors;
+    desc->root_dirty |= desc->root.cs.base_group[0] != 0;
+diff --git a/src/kosmickrisp/vulkan/kk_cmd_draw.c b/src/kosmickrisp/vulkan/kk_cmd_draw.c
+index 126f94b..bf8b978 100644
+--- a/src/kosmickrisp/vulkan/kk_cmd_draw.c
++++ b/src/kosmickrisp/vulkan/kk_cmd_draw.c
+@@ -2348,6 +2348,7 @@ build_draw_data(struct kk_cmd_buffer *cmd, struct kk_draw_command *data,
+ static void
+ kk_draw(struct kk_cmd_buffer *cmd, struct kk_draw_command *data)
+ {
++   kk_cmd_note_work(cmd, cmd->state.shaders[MESA_SHADER_VERTEX], 0u, 0u, 0u);
+    struct vk_dynamic_graphics_state *dyn = &cmd->vk.dynamic_graphics_state;
+ 
+    kk_flush_gfx_state(cmd);
+diff --git a/src/kosmickrisp/vulkan/kk_queue.c b/src/kosmickrisp/vulkan/kk_queue.c
+index 5509318..5bb57d1 100644
+--- a/src/kosmickrisp/vulkan/kk_queue.c
++++ b/src/kosmickrisp/vulkan/kk_queue.c
+@@ -6,11 +6,17 @@
+  */
+ 
+ #include "kk_queue.h"
++
++#include <inttypes.h>
++#include <stdio.h>
++#include "util/os_time.h"
++#include "util/u_atomic.h"
+ #include "kk_buffer.h"
+ #include "kk_cmd_buffer.h"
+ #include "kk_device.h"
+ #include "kk_entrypoints.h"
+ #include "kk_physical_device.h"
++#include "kk_shader.h"
+ #include "kk_sync.h"
+ 
+ #include "kosmickrisp/bridge/mtl_bridge.h"
+@@ -18,6 +24,109 @@
+ 
+ #include "vk_cmd_queue.h"
+ 
++/* What the queue was given last: printed when the device is lost */
++#define KK_HISTORY 256u
++static struct {
++   uint64_t time_ns, value;
++   double start, end; /* GPU time of a finished commit */
++   void *handle;
++   char what; /* w: wait for event, d: wait for drawable, c: commit, p: signal drawable, s: signal event */
++} history[KK_HISTORY];
++static uint32_t history_next;
++static double history_commit_end;
++
++static uint32_t
++kk_history_add(char what, void *handle, uint64_t value)
++{
++   uint32_t i = p_atomic_inc_return(&history_next) - 1u;
++   history[i % KK_HISTORY].time_ns = os_time_get_nano();
++   history[i % KK_HISTORY].handle = handle;
++   history[i % KK_HISTORY].value = value;
++   history[i % KK_HISTORY].start = history[i % KK_HISTORY].end = 0.0;
++   history[i % KK_HISTORY].what = what;
++   return i;
++}
++
++/* KK_GPU_TIMES=1: during one second in ten, the command buffers that take the GPU longer than 1.5 ms */
++static void kk_print_work(struct kk_cmd_buffer *cmd);
++static void
++kk_print_slow(struct mtl_feedback_data *data, void *cmd)
++{
++   static int enabled = -1;
++   if (enabled < 0)
++      enabled = getenv("KK_GPU_TIMES") != NULL;
++   double ms = (data->gpu_end - data->gpu_start) * 1e3;
++   if (enabled && ms > 1.5 && (uint64_t)data->gpu_end % 10u == 0u) {
++      fprintf(stderr, "[kosmickrisp] slow %.4f to %.4f: %.2f ms\n", data->gpu_start, data->gpu_end, ms);
++      kk_print_work(cmd);
++   }
++}
++
++static void
++history_callback(struct mtl_feedback_data *data)
++{
++   uint32_t i = (uint32_t)(uintptr_t)data->user_data;
++   if (data->error == MTL_COMMAND_QUEUE_ERROR_NONE &&
++       p_atomic_read(&history_next) - i < KK_HISTORY) {
++      history[i % KK_HISTORY].start = data->gpu_start;
++      history[i % KK_HISTORY].end = data->gpu_end;
++      kk_print_slow(data, history[i % KK_HISTORY].handle);
++   }
++}
++
++/* KK_HANG_DIR=<folder>: the shaders of the unfinished command buffers are saved there */
++static void
++kk_print_work(struct kk_cmd_buffer *cmd)
++{
++   const char *dir = getenv("KK_HANG_DIR");
++   for (uint32_t i = 0u; i < cmd->work_count; i++) {
++      struct kk_shader *shader = cmd->work[i].shader;
++      fprintf(stderr, "[kosmickrisp]      %s %p %u x %u x %u, %u times\n",
++              shader->info.stage == MESA_SHADER_COMPUTE ? "compute" : "draw", (void *)shader,
++              cmd->work[i].size[0], cmd->work[i].size[1], cmd->work[i].size[2], cmd->work[i].count);
++      for (uint32_t stage = 0u; dir && stage < MESA_SHADER_STAGES; stage++) {
++         if (!shader->msl_data[stage].code)
++            continue;
++         char path[1024];
++         snprintf(path, sizeof(path), "%s/%p-%u.metal", dir, (void *)shader, stage);
++         FILE *file = fopen(path, "w");
++         if (file) {
++            fputs(shader->msl_data[stage].code, file);
++            fclose(file);
++         }
++      }
++   }
++}
++
++static void
++kk_history_print(void)
++{
++   static uint32_t printed;
++   if (p_atomic_inc_return(&printed) != 1u)
++      return;
++   uint64_t now = os_time_get_nano();
++   uint32_t end = p_atomic_read(&history_next);
++   uint32_t first = end > KK_HISTORY ? end - KK_HISTORY : 0u;
++   fprintf(stderr, "[kosmickrisp] last work finished at %.3f s; the queue's last operations (ms ago):\n",
++           history_commit_end);
++   uint32_t unfinished = 0u;
++   for (uint32_t i = first; i < end; i++) {
++      uint32_t k = i % KK_HISTORY;
++      fprintf(stderr, "[kosmickrisp]   -%.1f %c %p %" PRIu64, (now - history[k].time_ns) / 1e6,
++              history[k].what, history[k].handle, history[k].value);
++      if (history[k].what == 'c')
++         fprintf(stderr, history[k].end ? " GPU %.4f to %.4f\n" : " NOT FINISHED\n",
++                 history[k].start, history[k].end);
++      if (history[k].what == 'c' && !history[k].end && unfinished++ < 6u)
++         kk_print_work(history[k].handle);
++      else if (history[k].what == 'w' || history[k].what == 's')
++         fprintf(stderr, " (event is at %" PRIu64 ")\n",
++                 mtl_shared_event_get_signaled_value(history[k].handle));
++      else
++         fprintf(stderr, "\n");
++   }
++}
++
+ struct kk_commit_data {
+    struct kk_queue *queue;
+    struct kk_cmd_buffer *cmd;
+@@ -44,9 +153,16 @@ static void
+ check_device_lost(struct kk_device *dev, struct mtl_feedback_data *data)
+ {
+    if (data->error != MTL_COMMAND_QUEUE_ERROR_NONE) {
++      fprintf(stderr, "[kosmickrisp] device lost: %s: %s\n",
++              mtl_command_queue_error_to_string(data->error),
++              data->error_message ? data->error_message : "");
++      fprintf(stderr, "[kosmickrisp]   GPU time %.3f to %.3f s\n", data->gpu_start, data->gpu_end);
++      kk_history_print();
+       vk_device_set_lost(
+          &dev->vk, "Command queue error: %s, with message \"%s\"",
+          mtl_command_queue_error_to_string(data->error), data->error_message);
++   } else {
++      history_commit_end = data->gpu_end;
+    }
+ }
+ 
+@@ -98,6 +214,8 @@ kk_queue_commit(struct kk_queue *queue, struct kk_cmd_buffer *cmd,
+    mtl_commit_options *options = mtl_new_commit_options();
+    mtl_commit_options_add_feedback_handler(options, callback, user_data);
+ 
++   uint32_t entry = kk_history_add('c', cmd, 0u);
++   mtl_commit_options_add_feedback_handler(options, history_callback, (void *)(uintptr_t)entry);
+    mtl_command_queue_commit(queue->mtl_handle, &cmd->metal.cmd_buf, 1u,
+                             options);
+    mtl_release(options);
+@@ -186,6 +304,7 @@ kk_queue_submit(struct vk_queue *vk_queue, struct vk_queue_submit *submit)
+         wait != end; ++wait) {
+       struct kk_sync_timeline *sync =
+          container_of(wait->sync, struct kk_sync_timeline, base);
++      kk_history_add('w', sync->mtl_handle, wait->wait_value);
+       mtl_wait_for_event(queue->mtl_handle, sync->mtl_handle, wait->wait_value);
+    }
+ 
+@@ -199,6 +318,7 @@ kk_queue_submit(struct vk_queue *vk_queue, struct vk_queue_submit *submit)
+          container_of(submit->command_buffers[i], struct kk_cmd_buffer, vk);
+ 
+       if (cmd_buffer->drawable) {
++         kk_history_add('d', cmd_buffer->drawable, 0u);
+          mtl_command_queue_wait_for_drawable(queue->mtl_handle,
+                                              cmd_buffer->drawable);
+       }
+@@ -216,6 +336,7 @@ kk_queue_submit(struct vk_queue *vk_queue, struct vk_queue_submit *submit)
+       cmd_buffer->submitted = true;
+ 
+       if (cmd_buffer->drawable) {
++         kk_history_add('p', cmd_buffer->drawable, 0u);
+          mtl_command_queue_signal_drawable(queue->mtl_handle,
+                                            cmd_buffer->drawable);
+          mtl_release(cmd_buffer->drawable);
+@@ -227,6 +348,7 @@ kk_queue_submit(struct vk_queue *vk_queue, struct vk_queue_submit *submit)
+       struct vk_sync_signal *signal = &submit->signals[i];
+       struct kk_sync_timeline *sync =
+          container_of(signal->sync, struct kk_sync_timeline, base);
++      kk_history_add('s', sync->mtl_handle, signal->signal_value);
+       mtl_signal_event(queue->mtl_handle, sync->mtl_handle,
+                        signal->signal_value);
+    }

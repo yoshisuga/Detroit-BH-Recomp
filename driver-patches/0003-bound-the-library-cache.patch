@@ -1,0 +1,39 @@
+--- a/src/kosmickrisp/bridge/mtl_compiler.m
++++ b/src/kosmickrisp/bridge/mtl_compiler.m
+@@ -41,7 +41,7 @@
+  * and thread-safe, so one is handed to every caller (retained per caller).
+  * Opt-in: only with KK_LIBRARY_CACHE=1 in the environment. */
+ #include <os/lock.h>
+-static NSMutableDictionary<NSString *, id<MTLLibrary>> *lib_cache;
++static NSCache<NSString *, id<MTLLibrary>> *lib_cache;
+ static os_unfair_lock lib_cache_lock = OS_UNFAIR_LOCK_INIT;
+ static unsigned long lib_cache_hits, lib_cache_misses;
+ 
+@@ -65,9 +65,13 @@
+       NSString *key = [NSString stringWithFormat:@"%d/%d/%d/%p/%s", (int)msl_version, (int)math_mode,
+                                                  (int)math_fp_fns, compiler, src];
+       os_unfair_lock_lock(&lib_cache_lock);
+-      if (!lib_cache)
+-         lib_cache = [NSMutableDictionary new];
+-      id<MTLLibrary> hit = [lib_cache[key] retain];
++      if (!lib_cache) {
++         lib_cache = [NSCache new];
++         /* a game that makes 100,000 pipelines would fill the memory */
++         const char *limit = getenv("KK_LIBRARY_CACHE_LIMIT");
++         lib_cache.countLimit = limit ? strtoul(limit, NULL, 10) : 0;
++      }
++      id<MTLLibrary> hit = [[lib_cache objectForKey:key] retain];
+       if (hit)
+          lib_cache_hits++;
+       else
+@@ -82,8 +86,8 @@
+       id<MTLLibrary> lib = (id<MTLLibrary>)mtl_new_library_uncached(compiler, src, msl_version, math_mode, math_fp_fns);
+       if (lib) {
+          os_unfair_lock_lock(&lib_cache_lock);
+-         if (!lib_cache[key])
+-            lib_cache[key] = lib;
++         if (![lib_cache objectForKey:key])
++            [lib_cache setObject:lib forKey:key];
+          os_unfair_lock_unlock(&lib_cache_lock);
+       }
+       return lib;
