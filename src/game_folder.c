@@ -63,6 +63,7 @@ static void link_files(const char *from, const char *to) {
     closedir(dir);
 }
 
+#ifndef HOST_IOS
 // The game in the libraries of Steam for Mac, external drives included (libraryfolders.vdf: "path" "<library>")
 static int find_in_steam_libraries(char *out, size_t size) {
     char path[PATH_MAX];
@@ -81,6 +82,33 @@ static int find_in_steam_libraries(char *out, size_t size) {
         fclose(file);
     return found;
 }
+#endif
+
+#ifdef HOST_IOS
+// On iOS the player copies the game's folder into the app's Documents folder: it, or a folder inside it.
+static int find_in_documents(char *out, size_t size) {
+    char documents[PATH_MAX];
+    snprintf(documents, sizeof documents, "%s/Documents", getenv("HOME"));
+    snprintf(out, size, "%s", documents);
+    if (is_installed_game(out))
+        return 1;
+    DIR *dir = opendir(documents);
+    struct dirent *entry;
+    int found = 0;
+    while (dir && !found && (entry = readdir(dir))) {
+        if (entry->d_name[0] == '.')
+            continue;
+        snprintf(out, size, "%s/%s", documents, entry->d_name);
+        found = is_installed_game(out);
+    }
+    if (dir)
+        closedir(dir);
+    return found;
+}
+#define find_installed_game find_in_documents
+#else
+#define find_installed_game find_in_steam_libraries
+#endif
 
 // Before main: boot.c takes the game folder from game-dir.txt, which is pointed at the run folder here.
 __attribute__((constructor)) static void prepare_run_folder(void) {
@@ -106,10 +134,15 @@ __attribute__((constructor)) static void prepare_run_folder(void) {
             fclose(file);
         }
     }
-    if (!is_installed_game(source) && !find_in_steam_libraries(source, sizeof source)) {
+    if (!is_installed_game(source) && !find_installed_game(source, sizeof source)) {
         unlink(config);   // nothing usable: boot.c asks for the folder
         return;
     }
+#ifdef HOST_IOS
+    char support[PATH_MAX];   // a new app's Library doesn't have it yet
+    snprintf(support, sizeof support, "%s/Library/Application Support", home);
+    mkdir(support, 0755);
+#endif
     mkdir(data, 0755);
     link_files(source, run_folder);
     char from[PATH_MAX];
@@ -130,6 +163,10 @@ __attribute__((constructor)) static void prepare_run_folder(void) {
 
 // rt_game.start_check: the player has just picked the installed game's folder. Start again, in the run folder.
 int detroit_start_check(void) {
+#ifndef HOST_IOS
+    if (getenv("DETROIT_OWNERSHIP_ONLY"))   // the iOS build asks this Mac's Steam (Makefile, ios-owned)
+        exit(rt_steam_owned() ? 0 : 1);
+#endif
     if (has_file(run_folder, "BigFile_PC.idx"))
         return 1;
     rt_relaunch(0, NULL);

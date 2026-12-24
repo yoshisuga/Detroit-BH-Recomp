@@ -22,7 +22,10 @@ const RtGame rt_game = {
     .exe_sha256 = "c07a6be20acf998d3277b618cd333d0120e12312c7aa18fad5cb13c501c7247d",
     .steam_build = "12158144",
     // what SteamStub checked: the game only starts with Steam for Mac running and signed in to an account that owns it
+    // (iOS has no Steam client: there the build does the check, on the Mac: Makefile, ios-owned)
+#ifndef HOST_IOS
     .steam_require_ownership = 1,
+#endif
     // the game runs in a folder of its own, so the Steam folder is never written to (game_folder.c)
     .start_check = detroit_start_check,
 };

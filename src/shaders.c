@@ -24,8 +24,28 @@ __attribute__((constructor)) static void shader_cache_settings(void) {
 }
 
 #define PUMP_INTERVAL_NS 30000000
+#ifdef HOST_IOS
+#define LOG_INTERVAL 100   // (a phone takes much longer)
+#else
 #define LOG_INTERVAL 2000
+#endif
 static _Atomic uint32_t pipelines, destroyed;
+static _Atomic uint64_t last_present;
+// for src/ios_loading.c: how many pipelines were made, and how long ago the game last showed a frame (0: none yet)
+uint32_t detroit_pipelines_made(void) { return atomic_load(&pipelines); }
+uint64_t detroit_ns_since_present(void) {
+    uint64_t at = atomic_load(&last_present);
+    return at ? host_uptime_ns() - at : 0;
+}
+void detroit_frame_shown(uint64_t last);        // src/hitches.c
+void detroit_pipeline_took(uint64_t start);
+void detroit_look_for_flashes(CPU *c);          // src/flashes.c
+void I_vulkan_1_dll_vkQueuePresentKHR(CPU *c);
+void D_vulkan_1_dll_vkQueuePresentKHR(CPU *c) {
+    detroit_look_for_flashes(c);
+    I_vulkan_1_dll_vkQueuePresentKHR(c);
+    detroit_frame_shown(atomic_exchange(&last_present, host_uptime_ns()));
+}
 static void pipeline_made(void) {
     uint32_t count = atomic_fetch_add(&pipelines, 1) + 1;
     if (count % LOG_INTERVAL == 0)
@@ -43,7 +63,9 @@ static void pipeline_made(void) {
     void I_vulkan_1_dll_##name(CPU *c); \
     void D_vulkan_1_dll_##name(CPU *c) { \
         A1 = 0; \
+        uint64_t start = host_uptime_ns(); \
         I_vulkan_1_dll_##name(c); \
+        detroit_pipeline_took(start); \
         pipeline_made(); \
     }
 PIPELINES(vkCreateGraphicsPipelines)
@@ -53,14 +75,6 @@ void D_vulkan_1_dll_vkDestroyPipeline(CPU *c) {
     if (A1)
         atomic_fetch_add(&destroyed, 1);
     I_vulkan_1_dll_vkDestroyPipeline(c);
-}
-
-// The game makes all of its 99,453 pipelines before the first menu, unless it accepts the VkPipelineCache.bin of an
-// earlier start (patches.txt, 14085f972). The driver keeps its own cache on disk and makes what is missing when it is
-// needed, so the port goes on without; DETROIT_PREPARE_SHADERS=1 makes them all (it takes hours).
-void detroit_accept_pipeline_cache(uint64_t renderer) {
-    if (!getenv("DETROIT_PREPARE_SHADERS"))
-        wr8(renderer + 0xfe59, 1);
 }
 
 // The black bars above and below the 16:9 picture: the game clears the upper one, then the lower one, then draws the

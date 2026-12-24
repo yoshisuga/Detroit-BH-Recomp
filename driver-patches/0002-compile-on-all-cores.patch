@@ -2,13 +2,15 @@ diff --git a/src/kosmickrisp/bridge/mtl_device.m b/src/kosmickrisp/bridge/mtl_de
 index b02191c..8c8f71e 100644
 --- a/src/kosmickrisp/bridge/mtl_device.m
 +++ b/src/kosmickrisp/bridge/mtl_device.m
-@@ -26,6 +26,9 @@
+@@ -26,6 +26,11 @@
        
        for (uint32_t i = 0u; i < device_count; ++i) {
           if ([devs[i] supportsFamily:MTLGPUFamilyMetal4]) {
++#if TARGET_OS_OSX
 +            /* Pipelines are made by many threads at once; without this, Metal
 +             * runs only a few compilations at a time. */
 +            devs[i].shouldMaximizeConcurrentCompilation = YES;
++#endif
              device = (mtl_device *)[devs[i] retain];
              break;
           }

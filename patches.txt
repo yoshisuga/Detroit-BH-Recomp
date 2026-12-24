@@ -8,6 +8,13 @@
 # view is at 0xE0. The target kept the old view, which was freed with the other texture (a crash in the driver, in most
 # starts). The depth view is chosen as 0x140668840 does when the depth texture is set.
 14067be82 if ((uint32_t)C.rbx == 8) { uint64_t view = rd64(C.rsi + 0x2d0); wr64(C.rdi + 0xe0, view ? view : rd64(C.rsi + 0x2c8)); } else wr64(C.rdi + C.rbx * 8 + 0x90, C.rax);
-# The two checks of the renderer's "the saved pipeline cache is good" flag before the shader preparation (src/shaders.c)
+# The two checks of the renderer's "the saved pipeline cache is good" flag before the shader preparation (src/prepare_shaders.c)
 140134217 extern void detroit_accept_pipeline_cache(uint64_t); C.rax = rd64(0x142a17300); detroit_accept_pipeline_cache(C.rax);
 14085f972 extern void detroit_accept_pipeline_cache(uint64_t); C.rax = rd64(0x142a17300); detroit_accept_pipeline_cache(C.rax);
+# In the shader preparation: where a list starts, after each record is queued, and when the queue is empty
+14019ff34 extern uint32_t detroit_prepare_list(int, uint32_t, uint64_t *); { uint64_t record = C.rdi; C.rax = detroit_prepare_list((int)(C.r12 / 4), rd32(C.rsp + C.r12 + 0x58), &record); C.rdi = record; }
+1401a0124 extern uint32_t detroit_prepare_next(uint32_t); C.rdi += 0xf0; C.r12 = detroit_prepare_next((uint32_t)C.r12);
+1401a018a extern void detroit_prepared(void); detroit_prepared(); wr8(0x142a17490, 0);
+# ... which then waits until the game's own pipeline cache is on disk. It isn't used here (src/shaders.c) and is never
+# written, so the wait would not end. (A save that is under way is still waited for, by the next loop.)
+1401a0380 C.rax = 1;

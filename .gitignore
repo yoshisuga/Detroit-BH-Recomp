@@ -16,3 +16,6 @@ external/
 .cache/
 .vscode/
 __pycache__/
+# signing for iOS: this Mac's own
+ios/signing.local
+*.mobileprovision

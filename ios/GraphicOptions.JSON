@@ -1,0 +1,27 @@
+{
+    "GRAPHIC_OPTIONS": {
+        "VIDEO_OPTIONS": {
+            "FULLSCREEN_RESOLUTION_WIDTH": 1426,
+            "FULLSCREEN_RESOLUTION_HEIGHT": 1003,
+            "RESOLUTION_SCALING": 1.0,
+            "FRAME_RATE_LIMIT": 0,
+            "VSYNC": true,
+            "BRIGHTNESS": 0.0,
+            "HDR": false,
+            "CASSHARPEN": true
+        },
+        "ADVANCED_OPTIONS": {
+            "TEXTURE_QUALITY": 0,
+            "TEXTURE_FILTERING": 1,
+            "SHADOW_QUALITY": 0,
+            "MODEL_QUALITY": 0,
+            "MOTION_BLUR": 0,
+            "VOLUMETRIC_LIGHTING": 0,
+            "SCREEN_SPACE_REFLECTION": 0,
+            "SUB_SURFACE_SCATTERING": 0,
+            "DEPTH_OF_FIELD": 0,
+            "AMBIENT_OCCLUSION": 0,
+            "BLOOM": 1
+        }
+    }
+}
